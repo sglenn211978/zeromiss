@@ -4,15 +4,18 @@ Designed around the core end-to-end product story:
 Missed Call / Live Voice -> AI Triage & Safety Verification -> Instant Dispatch -> Upfront Stripe Deposit.
 """
 
+import html
 import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Any, Dict, Optional, List
+from xml.sax.saxutils import escape as xml_escape
 
 from phone_agent.agent.voice_agent import VoiceDispatchAgent
 from phone_agent.config import DEFAULT_CONFIG
@@ -25,6 +28,37 @@ ACTIVE_SESSION = ACTIVE_AGENT.create_session()
 DEMO_DISPLAY_EMAIL = "dispatch@apex-electrical-demo.com"
 LAST_DIALOGUE = []
 LAST_SCENARIO_MODE = "missed_call"
+
+# Thread-safe per-CallSid session registry for concurrent Twilio calls (with TTL eviction)
+TWILIO_SESSIONS: Dict[str, Any] = {}
+TWILIO_SESSION_TIMESTAMPS: Dict[str, float] = {}
+_TWILIO_SESSIONS_LOCK = threading.Lock()
+_TWILIO_SESSION_TTL_SECONDS = 3600
+
+
+def get_twilio_session(call_sid: Optional[str], caller_phone: Optional[str] = None, reset: bool = False):
+    """Returns an isolated CallSession keyed by Twilio CallSid, evicting expired sessions."""
+    global ACTIVE_SESSION
+    now = time.time()
+    with _TWILIO_SESSIONS_LOCK:
+        # Evict stale sessions older than TTL
+        expired = [sid for sid, ts in TWILIO_SESSION_TIMESTAMPS.items() if now - ts > _TWILIO_SESSION_TTL_SECONDS]
+        for sid in expired:
+            TWILIO_SESSIONS.pop(sid, None)
+            TWILIO_SESSION_TIMESTAMPS.pop(sid, None)
+
+        if not call_sid:
+            if reset:
+                ACTIVE_SESSION = ACTIVE_AGENT.create_session(caller_phone=caller_phone)
+            return ACTIVE_SESSION
+
+        if reset or call_sid not in TWILIO_SESSIONS:
+            TWILIO_SESSIONS[call_sid] = ACTIVE_AGENT.create_session(caller_phone=caller_phone)
+        TWILIO_SESSION_TIMESTAMPS[call_sid] = now
+        # Keep ACTIVE_SESSION mirrored to the latest call session for single-caller demo tooling
+        ACTIVE_SESSION = TWILIO_SESSIONS[call_sid]
+        return TWILIO_SESSIONS[call_sid]
+
 
 # Rate limiting structures for public demo calls
 DEMO_CALL_RATE_LIMIT_IP: Dict[str, List[float]] = {}
@@ -311,7 +345,11 @@ def enrich_booking_dict(booking_obj: Any, scenario_hint: Optional[str] = None) -
 def render_printable_work_order_html(booking_obj: Any, contractor_email: str) -> str:
     """Renders a dedicated, contractor-grade printable 8.5x11 Field Service Work Order & NFPA 70E Dispatch Sheet."""
     b = enrich_booking_dict(booking_obj)
-    conf_id = b.get("confirmation_id", "JL-BOOK-1001")
+    esc = lambda v: html.escape(str(v), quote=True)
+
+    conf_id_raw = str(b.get("confirmation_id", "JL-BOOK-1001"))
+    conf_id = esc(conf_id_raw)
+    contractor_email = esc(contractor_email)
     is_emerg = "EMERG" in str(b.get("urgency_level", "")).upper() or "emergency" in str(b.get("service_type", "")).lower()
     p_status = b.get("payment_status", "PENDING_AUTHORIZATION")
     is_hold = p_status == "AUTHORIZED_HOLD"
@@ -319,17 +357,18 @@ def render_printable_work_order_html(booking_obj: Any, contractor_email: str) ->
     is_final_paid = bool(b.get("final_balance_paid", False))
     is_manual = "manual" in str(b.get("booked_by", "")).lower()
 
-    title = b.get("display_title", "Electrical Service Dispatch")
-    cust_name = b.get("customer_name", "Valued Homeowner")
-    cust_phone = b.get("phone_number", "(555) 000-0000")
-    cust_addr = b.get("service_address", "Customer Service Address")
-    cust_email = b.get("customer_email") or "Confirmed via SMS Dispatch Link"
-    access_notes = b.get("notes") or ("Immediate Code Red Dispatch • Gate/Door Unlocked" if is_emerg else "Standard residential service access")
+    title_raw = str(b.get("display_title", "Electrical Service Dispatch"))
+    title = esc(title_raw)
+    cust_name = esc(b.get("customer_name", "Valued Homeowner"))
+    cust_phone = esc(b.get("phone_number", "(555) 000-0000"))
+    cust_addr = esc(b.get("service_address", "Customer Service Address"))
+    cust_email = esc(b.get("customer_email") or "Confirmed via SMS Dispatch Link")
+    access_notes = esc(b.get("notes") or ("Immediate Code Red Dispatch • Gate/Door Unlocked" if is_emerg else "Standard residential service access"))
 
-    tech_name = b.get("assigned_technician", "Marcus Vance (Master Electrician)")
-    tech_match = b.get("tech_match_reason", "Master Electrician • 24/7 On-Call Lead • Nearest (14m)")
-    truck_id = b.get("truck_id", "TRUCK-01 (Master Emergency Van)")
-    arrival_win = b.get("display_window", "Today, within 45–60 min")
+    tech_name = esc(b.get("assigned_technician", "Marcus Vance (Master Electrician)"))
+    tech_match = esc(b.get("tech_match_reason", "Master Electrician • 24/7 On-Call Lead • Nearest (14m)"))
+    truck_id = esc(b.get("truck_id", "TRUCK-01 (Master Emergency Van)"))
+    arrival_win = esc(b.get("display_window", "Today, within 45–60 min"))
 
     created_raw = b.get("created_at", "")
     try:
@@ -338,20 +377,20 @@ def render_printable_work_order_html(booking_obj: Any, contractor_email: str) ->
     except Exception:
         dispatched_ts = datetime.now().strftime("%b %d, %Y at %I:%M %p EST")
 
-    symptom = b.get("triage_symptom", "Electrical service request")
-    hazard_level = b.get("triage_hazard_level", "Routine Service — Non-Hazardous")
-    safety_dir = b.get("triage_safety_instruction", "Isolate affected circuit breaker prior to arrival.")
-    nec_load_summary = b.get("nec_load_summary", "NEC 220.82 Load Verified")
-    upsell_rec = b.get("upsell_recommendation", "Whole-Home Type 2 Surge Protection (NEC 230.67)")
-    permit_info = b.get("permit_info", "Municipal E-Permit Auto-Drafted")
-    rebate_summary = b.get("rebate_summary", "IRS Sec. 25C Tax Credit Eligible")
-    selected_tier = b.get("selected_option_tier", "GOOD")
+    symptom = esc(b.get("triage_symptom", "Electrical service request"))
+    hazard_level = esc(b.get("triage_hazard_level", "Routine Service — Non-Hazardous"))
+    safety_dir = esc(b.get("triage_safety_instruction", "Isolate affected circuit breaker prior to arrival."))
+    nec_load_summary = esc(b.get("nec_load_summary", "NEC 220.82 Load Verified"))
+    upsell_rec = esc(b.get("upsell_recommendation", "Whole-Home Type 2 Surge Protection (NEC 230.67)"))
+    permit_info = esc(b.get("permit_info", "Municipal E-Permit Auto-Drafted"))
+    rebate_summary = esc(b.get("rebate_summary", "IRS Sec. 25C Tax Credit Eligible"))
+    selected_tier = esc(b.get("selected_option_tier", "GOOD"))
     upsell_added = float(b.get("upsell_added_amount", 0.0))
     photo_info = b.get("panel_photo_analysis") or {}
-    photo_equip = photo_info.get("equipment_detected", "Square D QO 150A Main Panel")
-    photo_breaker = photo_info.get("breaker_spec", "20A Dual-Function AFCI/GFCI")
-    fsm_name = b.get("fsm_name", "Housecall Pro")
-    fsm_ticket_id = b.get("fsm_ticket_id", f"HCP-{conf_id.split('-')[-1]}")
+    photo_equip = esc(photo_info.get("equipment_detected", "Square D QO 150A Main Panel"))
+    photo_breaker = esc(photo_info.get("breaker_spec", "20A Dual-Function AFCI/GFCI"))
+    fsm_name = esc(b.get("fsm_name", "Housecall Pro"))
+    fsm_ticket_id = esc(b.get("fsm_ticket_id", f"HCP-{conf_id_raw.split('-')[-1]}"))
     photo_status = "✓ AI VISION VERIFIED VIA SMS" if photo_info.get("uploaded") else "📋 PRE-ESTIMATED SPEC (SMS LINK ACTIVE)"
 
     fee = float(b.get("dispatch_fee", 199.0 if is_emerg else 89.0))
@@ -359,14 +398,14 @@ def render_printable_work_order_html(booking_obj: Any, contractor_email: str) ->
     balance_est = 0.0 if is_final_paid else max(0.0, est_val - (fee if is_paid else 0.0))
 
     diags = b.get("diagnostic_readings") or {}
-    v_l1_l2 = diags.get("voltage_l1_l2", "121V / 122V" if is_emerg else "______ / ______ V")
-    p_amps = diags.get("panel_amps", "150 Amps" if is_emerg else "200 Amps")
-    t_hotspot = diags.get("thermal_hotspot", "138°F (Breaker Lug)" if is_emerg else "74°F Ambient")
+    v_l1_l2 = esc(diags.get("voltage_l1_l2", "121V / 122V" if is_emerg else "______ / ______ V"))
+    p_amps = esc(diags.get("panel_amps", "150 Amps" if is_emerg else "200 Amps"))
+    t_hotspot = esc(diags.get("thermal_hotspot", "138°F (Breaker Lug)" if is_emerg else "74°F Ambient"))
     g_bond = "✓ Pass (0.2Ω Verified)" if diags.get("ground_bond_pass", True) else "Pass / Fail"
-    l_torque = diags.get("lug_torque", "45 In-Lbs (NEC 110.14D)" if is_emerg else "_______ In-Lbs")
+    l_torque = esc(diags.get("lug_torque", "45 In-Lbs (NEC 110.14D)" if is_emerg else "_______ In-Lbs"))
     sig_ts = b.get("customer_signature_timestamp")
 
-    title_lower = title.lower()
+    title_lower = title_raw.lower()
     if is_emerg:
         materials_rows = [
             ("FLIR Thermal Imaging Camera & Non-Contact IR Pyrometer", "1 Unit", "Pre-Arrival Hotspot & Insulation Scan", "Included"),
@@ -6665,8 +6704,6 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
 
         elif parsed.path in ("/monitor", "/react"):
             html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "joblatch_react_dashboard.html")
-            if not os.path.exists(html_path):
-                html_path = "/home/sglenn21/.gemini/antigravity/brain/0c957ebd-6431-4284-8987-1b9ba147bc8e/joblatch_react_dashboard.html"
             if os.path.exists(html_path):
                 with open(html_path, "rb") as f:
                     page_data = f.read()
@@ -6742,11 +6779,15 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
             return
 
         elif parsed.path.startswith("/assets/"):
-            rel_path = parsed.path[len("/assets/"):]
-            base_assets = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"))
-            full_path = os.path.abspath(os.path.join(base_assets, rel_path))
-            # Security: avoid directory traversal
-            if full_path.startswith(base_assets) and os.path.isfile(full_path):
+            rel_path = urllib.parse.unquote(parsed.path[len("/assets/"):])
+            base_assets = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"))
+            full_path = os.path.realpath(os.path.join(base_assets, rel_path))
+            # Security: strictly verify resolved path is inside base_assets (blocks ../ and sibling prefix tricks)
+            try:
+                is_inside = os.path.commonpath([base_assets, full_path]) == base_assets
+            except ValueError:
+                is_inside = False
+            if is_inside and os.path.isfile(full_path):
                 ext = os.path.splitext(full_path)[1].lower()
                 mime_map = {
                     ".mp3": "audio/mpeg",
@@ -6795,10 +6836,16 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path == "/api/twilio/voice":
+            call_sid = str(req_data.get("CallSid", "")).strip() or None
+            caller_from = str(req_data.get("From", "")).strip() or None
+            get_twilio_session(call_sid, caller_phone=caller_from, reset=True)
+
+            base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+            gather_action = xml_escape(f"{base_url}/api/twilio/gather" if base_url else "/api/twilio/gather", {'"': "&quot;"})
             twiml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<Response>\n'
-                '  <Gather input="speech" action="https://zeromissdispatch.com/api/twilio/gather" timeout="4" speechTimeout="auto">\n'
+                f'  <Gather input="speech" action="{gather_action}" timeout="4" speechTimeout="auto">\n'
                 '    <Say voice="Polly.Joanna-Neural">'
                 'Thank you for calling JobLatch AI Electrical 24/7 Dispatch. My name is Sarah. '
                 'Are you reporting an electrical emergency, or calling to schedule service?'
@@ -6811,34 +6858,42 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
             return
 
         elif parsed.path == "/api/twilio/gather":
+            call_sid = str(req_data.get("CallSid", "")).strip() or None
+            caller_from = str(req_data.get("From", "")).strip() or None
+            call_session = get_twilio_session(call_sid, caller_phone=caller_from)
+
             speech_result = req_data.get("SpeechResult", "").strip() or "Hello, I need an electrician."
             speech_lower = speech_result.lower()
 
             # Catch escalation keywords directly without relying on Gemini's exact phrasing
             transfer_keywords = ["sean", "glenn", "speak to a human", "speak to someone", "operator", "transfer", "owner"]
             if any(kw in speech_lower for kw in transfer_keywords):
+                escalation_phone = xml_escape(os.getenv("ESCALATION_PHONE", DEFAULT_CONFIG.contractor_phone))
+                contractor_name = xml_escape(DEFAULT_CONFIG.contractor_name)
                 twiml = (
                     '<?xml version="1.0" encoding="UTF-8"?>\n'
                     '<Response>\n'
-                    '  <Say voice="Polly.Joanna-Neural">Hold on one moment, I will transfer you directly to Sean Glenn right now.</Say>\n'
-                    '  <Dial timeout="20">609-972-4328</Dial>\n'
+                    f'  <Say voice="Polly.Joanna-Neural">Hold on one moment, I will transfer you directly to {contractor_name} right now.</Say>\n'
+                    f'  <Dial timeout="20">{escalation_phone}</Dial>\n'
                     '</Response>'
                 )
                 self._send_twiml(twiml)
                 return
 
             try:
-                sarah_reply = ACTIVE_AGENT.process_caller_turn(ACTIVE_SESSION, speech_result)
+                sarah_reply = ACTIVE_AGENT.process_caller_turn(call_session, speech_result)
             except Exception as e:
                 print(f"[ERROR] Voice agent processing error: {e}")
                 sarah_reply = "I understand. Let me get an electrician dispatched to your location right away."
 
-            clean_reply = sarah_reply.replace("&", "and").replace("<", "").replace(">", "")
+            clean_reply = xml_escape(sarah_reply)
+            base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+            gather_action = xml_escape(f"{base_url}/api/twilio/gather" if base_url else "/api/twilio/gather", {'"': "&quot;"})
 
             twiml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<Response>\n'
-                '  <Gather input="speech" action="https://zeromissdispatch.com/api/twilio/gather" timeout="4" speechTimeout="auto">\n'
+                f'  <Gather input="speech" action="{gather_action}" timeout="4" speechTimeout="auto">\n'
                 f'    <Say voice="Polly.Joanna-Neural">{clean_reply}</Say>\n'
                 '  </Gather>\n'
                 '  <Say voice="Polly.Joanna-Neural">Thank you for calling JobLatch AI. Goodbye.</Say>\n'
@@ -7185,13 +7240,22 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/reset":
             DB.reset()
             ACTIVE_SESSION = ACTIVE_AGENT.create_session()
+            with _TWILIO_SESSIONS_LOCK:
+                TWILIO_SESSIONS.clear()
+                TWILIO_SESSION_TIMESTAMPS.clear()
             LAST_DIALOGUE = []
             LAST_SCENARIO_MODE = "missed_call"
             roi = DB.calculate_contractor_roi_metrics()
             self._send_json({"status": "RESET_COMPLETED", "roi_metrics": roi})
 
         elif parsed.path == "/api/call-demo":
-            client_ip = self.client_address[0] if hasattr(self, "client_address") and self.client_address else "unknown"
+            xff = self.headers.get("X-Forwarded-For", "").strip()
+            if xff:
+                client_ip = xff.split(",")[0].strip()
+            elif hasattr(self, "client_address") and self.client_address:
+                client_ip = self.client_address[0]
+            else:
+                client_ip = "unknown"
             phone = req_data.get("phone", "").strip()
             consent = req_data.get("consent", False)
             captcha_answer = str(req_data.get("captcha_answer", "")).strip()
@@ -7201,9 +7265,9 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "ERROR", "message": "Consent is required: please check the box agreeing to receive an automated demo call."}, 400)
                 return
 
-            # 2. Basic verification challenge validation
-            if captcha_answer and captcha_answer != "7":
-                self._send_json({"status": "ERROR", "message": "Security verification answer is incorrect. Please try again."}, 400)
+            # 2. Require anti-spam verification challenge (empty or wrong answer rejected)
+            if captcha_answer != "7":
+                self._send_json({"status": "ERROR", "message": "Security verification answer is required and must be correct (4 + 3 = 7)."}, 400)
                 return
 
             # 3. Clean and validate 10-digit North American phone number
@@ -7216,23 +7280,22 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
 
             now = time.time()
 
-            # 4. IP-based rate limiting (maximum 3 demo calls per hour per IP)
-            ip_times = [t for t in DEMO_CALL_RATE_LIMIT_IP.get(client_ip, []) if now - t < 3600]
-            if len(ip_times) >= 3:
-                self._send_json({"status": "ERROR", "message": "Rate limit exceeded: maximum 3 demo calls per hour for your network. Book a 15-min shop setup for a full walkthrough."}, 429)
-                return
+            # 4 & 5. Thread-safe IP (3/hr) and Phone (1/5m) rate limiting
+            with _TWILIO_SESSIONS_LOCK:
+                ip_times = [t for t in DEMO_CALL_RATE_LIMIT_IP.get(client_ip, []) if now - t < 3600]
+                if len(ip_times) >= 3:
+                    self._send_json({"status": "ERROR", "message": "Rate limit exceeded: maximum 3 demo calls per hour for your network. Book a 15-min shop setup for a full walkthrough."}, 429)
+                    return
 
-            # 5. Phone-based rate limiting (maximum 1 demo call per 5 minutes per number)
-            phone_times = [t for t in DEMO_CALL_RATE_LIMIT_PHONE.get(digits, []) if now - t < 300]
-            if len(phone_times) >= 1:
-                self._send_json({"status": "ERROR", "message": "A demo call was recently requested for this number. Please wait 5 minutes before requesting another."}, 429)
-                return
+                phone_times = [t for t in DEMO_CALL_RATE_LIMIT_PHONE.get(digits, []) if now - t < 300]
+                if len(phone_times) >= 1:
+                    self._send_json({"status": "ERROR", "message": "A demo call was recently requested for this number. Please wait 5 minutes before requesting another."}, 429)
+                    return
 
-            # Record request timestamps
-            ip_times.append(now)
-            DEMO_CALL_RATE_LIMIT_IP[client_ip] = ip_times
-            phone_times.append(now)
-            DEMO_CALL_RATE_LIMIT_PHONE[digits] = phone_times
+                ip_times.append(now)
+                DEMO_CALL_RATE_LIMIT_IP[client_ip] = ip_times
+                phone_times.append(now)
+                DEMO_CALL_RATE_LIMIT_PHONE[digits] = phone_times
 
             print(f"[DEMO CALL INITIATED] Sarah AI dispatch dialing {phone} (IP: {client_ip})...")
             self._send_json({
@@ -7273,7 +7336,7 @@ class DemoRequestHandler(BaseHTTPRequestHandler):
 
 
 def run_demo_server(port: int = 8080):
-    server = HTTPServer(("0.0.0.0", port), DemoRequestHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), DemoRequestHandler)
     print("\n" + "=" * 80)
     print("  JobLatch AI Voice Dispatch - Story-Driven Interactive Demo Server")
     print(f"  Live Demo Web Dashboard: http://localhost:{port}")

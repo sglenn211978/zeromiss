@@ -52,34 +52,31 @@ class StripePaymentEngine:
         expires_str = expires_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         if self.use_live and stripe:
-            try:
-                params = {
-                    "amount": amount_cents,
-                    "currency": "usd",
-                    "customer": customer_id if customer_id.startswith("cus_") else None,
-                    "payment_method": payment_method_id,
-                    "confirm": True,
-                    "capture_method": "manual",
-                    "description": f"JobLatch AI Diagnostic Fee Pre-Auth (Ref: {booking_id})",
-                    "statement_descriptor_suffix": "DIAG HOLD",
-                    "metadata": {
-                        "booking_id": booking_id,
-                        "type": "diagnostic_deposit_hold",
-                        "terms": "Holds reservation. Captured upon tech on-site arrival.",
-                        "contractor_account_id": contractor_account_id,
-                    },
-                }
-                if contractor_account_id and contractor_account_id.startswith("acct_"):
-                    params["transfer_data"] = {"destination": contractor_account_id}
+            params = {
+                "amount": amount_cents,
+                "currency": "usd",
+                "customer": customer_id if customer_id.startswith("cus_") else None,
+                "payment_method": payment_method_id,
+                "confirm": True,
+                "capture_method": "manual",
+                "description": f"JobLatch AI Diagnostic Fee Pre-Auth (Ref: {booking_id})",
+                "statement_descriptor_suffix": "DIAG HOLD",
+                "metadata": {
+                    "booking_id": booking_id,
+                    "type": "diagnostic_deposit_hold",
+                    "terms": "Holds reservation. Captured upon tech on-site arrival.",
+                    "contractor_account_id": contractor_account_id,
+                },
+            }
+            if contractor_account_id and contractor_account_id.startswith("acct_"):
+                params["transfer_data"] = {"destination": contractor_account_id}
+                if amount_cents > 500:
                     params["application_fee_amount"] = 500  # $5.00 JobLatch AI connector fee
 
-                # Clean None values
-                params = {k: v for k, v in params.items() if v is not None}
-                intent = stripe.PaymentIntent.create(**params)
-                return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
-            except Exception as e:
-                # Fall back to mock if API key is invalid in demo environment
-                pass
+            # Clean None values
+            params = {k: v for k, v in params.items() if v is not None}
+            intent = stripe.PaymentIntent.create(**params)
+            return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
 
         # Deterministic Mock Engine
         hold_id = f"pi_hold_{booking_id.lower().replace('-', '_')}_{int(time.time())}"
@@ -98,7 +95,7 @@ class StripePaymentEngine:
             "description": f"JobLatch AI Diagnostic Fee Pre-Auth (Ref: {booking_id})",
             "statement_descriptor_suffix": "DIAG HOLD",
             "transfer_data": {"destination": contractor_account_id},
-            "application_fee_amount": 500,
+            "application_fee_amount": 500 if amount_cents > 500 else 0,
             "metadata": {
                 "booking_id": booking_id,
                 "type": "diagnostic_deposit_hold",
@@ -124,14 +121,11 @@ class StripePaymentEngine:
         Can capture full amount or a lesser amount if discounted.
         """
         if self.use_live and stripe:
-            try:
-                params = {}
-                if amount_to_capture_cents:
-                    params["amount_to_capture"] = amount_to_capture_cents
-                intent = stripe.PaymentIntent.capture(payment_intent_id, **params)
-                return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
-            except Exception:
-                pass
+            params = {}
+            if amount_to_capture_cents is not None:
+                params["amount_to_capture"] = amount_to_capture_cents
+            intent = stripe.PaymentIntent.capture(payment_intent_id, **params)
+            return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
 
         # Mock Engine Capture
         intent = MOCK_PAYMENT_INTENTS.get(payment_intent_id)
@@ -143,10 +137,12 @@ class StripePaymentEngine:
                 "amount": 8900,
                 "capture_method": "manual",
                 "status": "requires_capture",
+                "metadata": {},
             }
             MOCK_PAYMENT_INTENTS[payment_intent_id] = intent
 
         capture_amt = amount_to_capture_cents if amount_to_capture_cents is not None else intent["amount"]
+        intent.setdefault("metadata", {})
         intent["amount_capturable"] = 0
         intent["amount_received"] = capture_amt
         intent["status"] = "succeeded"
@@ -165,11 +161,8 @@ class StripePaymentEngine:
         Zero processing fees incurred; zero dispute risk.
         """
         if self.use_live and stripe:
-            try:
-                intent = stripe.PaymentIntent.cancel(payment_intent_id, cancellation_reason=reason)
-                return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
-            except Exception:
-                pass
+            intent = stripe.PaymentIntent.cancel(payment_intent_id, cancellation_reason=reason)
+            return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
 
         # Mock Engine Release
         intent = MOCK_PAYMENT_INTENTS.get(payment_intent_id)
@@ -184,6 +177,7 @@ class StripePaymentEngine:
             }
             MOCK_PAYMENT_INTENTS[payment_intent_id] = intent
 
+        intent.setdefault("metadata", {})
         intent["status"] = "canceled"
         intent["amount_capturable"] = 0
         intent["amount_received"] = 0
@@ -195,11 +189,8 @@ class StripePaymentEngine:
     def get_payment_intent(self, payment_intent_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves payment intent status."""
         if self.use_live and stripe:
-            try:
-                intent = stripe.PaymentIntent.retrieve(payment_intent_id)
-                return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
-            except Exception:
-                pass
+            intent = stripe.PaymentIntent.retrieve(payment_intent_id)
+            return intent.to_dict() if hasattr(intent, "to_dict") else dict(intent)
         return MOCK_PAYMENT_INTENTS.get(payment_intent_id)
 
 

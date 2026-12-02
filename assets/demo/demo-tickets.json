@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-13T22:24:13+00:00",
+  "generated_at": "2026-12-02T16:46:14+00:00",
   "engine": "offline-deterministic",
   "source": "demo_server.py /api/twilio/voice + /api/twilio/gather (in-process, side effects stubbed)",
   "disclaimer": "Simulated calls. Callers, phone numbers (555 range) and addresses are fictional demo data.",
@@ -42,7 +42,7 @@
         "customer_name": "Mike Reynolds",
         "phone_number": "(856) 555-0142",
         "service_address": "418 Oakwood Ave, Cherry Hill, New Jersey",
-        "slot_date": "2026-11-13",
+        "slot_date": "2026-12-02",
         "slot_time": "Within 45-60 Minutes (Priority Code Red)",
         "issue_description": "EMERGENCY: burning_plastic_insulation - HIGH HAZARD: Thermal/wire insulation degradation risk detected. Immediate circuit isolation advised. Expedited emergency dispatch initiated.",
         "service_type": "emergency",
@@ -58,7 +58,26 @@
         "connected_fsm": "HOUSECALL_PRO",
         "fsm_ticket_id": "HCP-1005"
       },
-      "triage": null,
+      "triage": {
+        "triage_case_id": "EMERG-5001",
+        "hazard_type": "burning_plastic_insulation",
+        "location_in_property": "kitchen",
+        "severity_level": "LEVEL_2_HIGH_HAZARD",
+        "is_fire_visible": false,
+        "is_person_injured": false,
+        "is_water_present": false,
+        "can_safely_access_panel": true,
+        "immediate_life_safety_actions": [
+          "A burning rubber or plastic smell indicates electrical wire insulation is dangerously overheating. If you can safely access your breaker panel, shut off the breaker for that circuit immediately.",
+          "Do NOT touch any scorched, hot, buzzing, or discolored outlets, switches, or appliances.",
+          "Unplug any devices connected to that circuit only if the cords and plugs are completely cool to the touch.",
+          "Keep a Class C electrical fire extinguisher nearby, and if you see active flame or smoke develops, evacuate immediately and call 911.",
+          "Keep people and pets away from the affected room until our electrician inspects it."
+        ],
+        "emergency_dispatch_recommended": true,
+        "utility_shutoff_required": false,
+        "recommended_action_plan": "HIGH HAZARD: Thermal/wire insulation degradation risk detected. Immediate circuit isolation advised. Expedited emergency dispatch initiated."
+      },
       "service_area_check": {
         "town": "Cherry Hill",
         "in_service_area": true
@@ -108,7 +127,7 @@
         },
         {
           "speaker": "dispatcher",
-          "text": "I have an opening available on 2026-11-14 during our 12:00 PM - 04:00 PM window with Sarah Chen. To reserve that for you, may I have your full name, callback phone number, street address, and email?"
+          "text": "I have an opening available on 2026-12-03 during our 12:00 PM - 04:00 PM window with Sarah Chen. To reserve that for you, may I have your full name, callback phone number, street address, and email?"
         },
         {
           "speaker": "caller",
@@ -116,7 +135,7 @@
         },
         {
           "speaker": "dispatcher",
-          "text": "You're all confirmed, Sarah Jenkins. We have Sarah Chen scheduled for 2026-11-14 during our 12:00 PM - 04:00 PM window. Your confirmation number is ZM-BOOK-1008, covered by our free on-site estimate. We will send you an arrival text when our technician is on the way."
+          "text": "You're all confirmed, Sarah Jenkins. We have Sarah Chen scheduled for 2026-12-03 during our 12:00 PM - 04:00 PM window. Your confirmation number is ZM-BOOK-1008, covered by our free on-site estimate. We will send you an arrival text when our technician is on the way."
         }
       ],
       "tools_invoked": [
@@ -128,7 +147,7 @@
         "customer_name": "Sarah Jenkins",
         "phone_number": "(609) 555-0188",
         "service_address": "92 Maple St, Moorestown, New Jersey",
-        "slot_date": "2026-11-14",
+        "slot_date": "2026-12-03",
         "slot_time": "12:00 PM - 04:00 PM",
         "issue_description": "Hi, I'd like a quote to install a Level 2 Tesla charger in my attached garage. I have a 200 amp main panel in the basement, so it's about a 50 to 60 foot run.",
         "service_type": "ev_charger",

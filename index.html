@@ -2517,13 +2517,17 @@
                     throw new Error(data.message || `SIP gateway returned HTTP error ${response.status}`);
                 }
 
+                const escapeHtml = (str) => String(str ?? '').replace(/[&<>"']/g, (ch) => ({
+                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+                }[ch]));
+
                 // Explicit Success State
                 if (statusDiv) {
                     statusDiv.className = 'text-xs font-mono rounded-lg p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 flex items-start gap-2.5';
                     statusDiv.innerHTML = `
                         <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5"></i>
                         <div>
-                            <span class="font-bold text-white block mb-0.5">Sarah is dialing you now at ${phone}.</span>
+                            <span class="font-bold text-white block mb-0.5">Sarah is dialing you now at ${escapeHtml(phone)}.</span>
                             <span>Please answer your phone to experience the live 2:00 AM emergency voice dispatch sequence!</span>
                         </div>
                     `;
@@ -2531,6 +2535,9 @@
                     lucide.createIcons();
                 }
             } catch (err) {
+                const escapeHtml = (str) => String(str ?? '').replace(/[&<>"']/g, (ch) => ({
+                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+                }[ch]));
                 // Explicit Error State (Never Fails Silently)
                 if (statusDiv) {
                     statusDiv.className = 'text-xs font-mono rounded-lg p-3 bg-red-500/10 border border-red-500/30 text-red-300 flex items-start gap-2.5';
@@ -2538,7 +2545,7 @@
                         <i data-lucide="alert-triangle" class="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5"></i>
                         <div>
                             <span class="font-bold text-white block mb-0.5">Unable to Connect Sarah Voice Call</span>
-                            <span>${err.message || "Failed to route call through Twilio SIP trunk. Please verify your phone number or call our direct line at (609) 972-4328."}</span>
+                            <span>${escapeHtml(err.message || "Failed to route call through Twilio SIP trunk. Please verify your phone number or book a 15-minute shop setup.")}</span>
                         </div>
                     `;
                     statusDiv.classList.remove('hidden');

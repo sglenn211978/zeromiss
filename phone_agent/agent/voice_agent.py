@@ -91,7 +91,7 @@ class VoiceDispatchAgent:
                         if cid and cid in DB.bookings:
                             session.active_booking = DB.bookings[cid]
                     elif tool_name == "triage_fire_shock_emergency" and exec_res.success:
-                        case_id = exec_res.data.get("case_id")
+                        case_id = exec_res.data.get("triage_case_id") or exec_res.data.get("case_id")
                         if case_id and case_id in DB.emergency_reports:
                             session.emergency_triage = DB.emergency_reports[case_id]
 

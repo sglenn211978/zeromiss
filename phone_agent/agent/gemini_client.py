@@ -1,6 +1,7 @@
 """Gemini 2.0 Flash client supporting Live API, REST API, and smart simulation engine."""
 
 import json
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -9,6 +10,8 @@ from phone_agent.config import DEFAULT_CONFIG
 from phone_agent.database import DB
 from phone_agent.tools.registry import GEMINI_FUNCTION_DECLARATIONS, execute_tool
 from phone_agent.tools.service_area import check_service_area
+
+logger = logging.getLogger(__name__)
 
 try:
     import requests
@@ -47,7 +50,8 @@ class Gemini2FlashClient:
             try:
                 return self._call_real_gemini_api(conversation_history, system_instruction)
             except Exception as e:
-                # Fallback to local intelligent engine if network or rate limit fails
+                # Log error explicitly before falling back to local engine
+                logger.warning("Gemini live API call failed (%s); falling back to offline engine.", e)
                 return self._simulate_gemini_2_flash_turn(conversation_history, system_instruction)
         else:
             return self._simulate_gemini_2_flash_turn(conversation_history, system_instruction)
@@ -60,10 +64,12 @@ class Gemini2FlashClient:
         """Calls official Google Gemini 2.0 Flash generateContent endpoint."""
         endpoint = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
 
-        # Convert conversation history to Gemini contents format
+        # Convert conversation history to Gemini contents format.
+        # Per Gemini REST API spec, functionResponse turns MUST use role="user" (not "model").
         contents = []
         for msg in conversation_history:
-            role = "user" if msg["role"] == "user" else "model"
+            msg_role = msg.get("role", "user")
+            role = "user" if msg_role in ("user", "tool") else "model"
             parts = []
 
             if "content" in msg and msg["content"]:
